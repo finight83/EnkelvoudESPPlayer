@@ -1,6 +1,6 @@
 
 // Must match node_X.Y.Z.bin filename on the server side.
-#define FW_VERSION "2.8.8.1"   // accept server_ready from the next server on failover
+#define FW_VERSION "2.8.9.1"   // room unmute fades in over 2 s; volume untouched
 
 /*
   ============================================================================

@@ -609,6 +609,8 @@ inline void handlePostVolume() {
                 volume_change_timestamp = millis();
             }
             if (!doc["muted"].isNull()) {
+                // [mute-unmute-fade-zone-only] The node mute is a setup switch,
+                // not a playback control; only the room mute fades back in.
                 node_muted = doc["muted"].as<bool>();
             }
             if (!doc["speaker_index"].isNull() && !doc["speaker_volume"].isNull()) {

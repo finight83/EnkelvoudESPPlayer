@@ -489,6 +489,10 @@ inline void applyRegistrationResponse(const String &body) {
         master_volume_multiplier = v;
     }
     if (doc.containsKey("masterMuted") && doc["masterMuted"].is<bool>()) {
+        // [mute-unmute-fade-zone-only] No ramp here on purpose: masterMuted is
+        // the Windows taskbar mute, and the PC sends masterMuted=false with
+        // every volume change, so arming a fade on it made each volume move
+        // fade the room in over 2 s.
         master_muted = doc["masterMuted"].as<bool>();
     }
     if (doc.containsKey("bufferMs") && doc["bufferMs"].is<int>()) {
@@ -596,7 +600,11 @@ inline void applyRegistrationResponse(const String &body) {
         zone_volume_multiplier = zv;
     }
     if (doc.containsKey("zoneMuted") && doc["zoneMuted"].is<bool>()) {
-        zone_muted = doc["zoneMuted"].as<bool>();
+        bool zm = doc["zoneMuted"].as<bool>();
+        // [mute-unmute-fade] Only the 1 -> 0 edge arms the ramp; a heartbeat
+        // that repeats "unmuted" must not keep restarting it.
+        if (zone_muted && !zm) g_unmute_fade_pending = true;
+        zone_muted = zm;
     }
 
     // [encoder-info-passthrough] Parse the six encoder fields the server
@@ -1133,7 +1141,11 @@ inline void applyCtrlJson(const uint8_t *data, size_t len) {
         if (v > 1.0f) v = 1.0f;
         master_volume_multiplier = v;
     }
-    if (!doc["muted"].isNull())  master_muted = doc["muted"].as<bool>();
+    if (!doc["muted"].isNull()) {
+        // [mute-unmute-fade-zone-only] Master mute never ramps - see
+        // applyRegistrationResponse above.
+        master_muted = doc["muted"].as<bool>();
+    }
     if (!doc["zoneVolume"].isNull() || !doc["zoneMuted"].isNull()) {
         float newZoneVol = doc["zoneVolume"].isNull()
                             ? zone_volume_multiplier
@@ -1146,6 +1158,9 @@ inline void applyCtrlJson(const uint8_t *data, size_t len) {
         if (newZoneVol > 1.0f) newZoneVol = 1.0f;
 
         zone_volume_multiplier = newZoneVol;
+        // [mute-unmute-fade] Edge-detect the room mute here too: this is the
+        // ctrl channel, the fastest path from the dashboard.
+        if (zone_muted && !newZoneMute) g_unmute_fade_pending = true;
         zone_muted             = newZoneMute;
     }
     if (!doc["bufferMs"].isNull() && doc["bufferMs"].is<int>()) {

@@ -434,6 +434,26 @@ inline void process_and_output_audio(const int16_t* in_pcm, int samples_per_chan
     static float fade_gain = 1.0f;
     static float fade_step = 1.0f / ((float)SAMPLE_RATE * FADE_SHORT_SECS);
 
+    // [mute-unmute-fade] Unmuting a room used to snap the gain from 0 back to
+    // full in one sample, which the amps play as a pop. Any 1 -> 0 edge of the
+    // ROOM mute (zoneMuted) arms g_unmute_fade_pending in EVDPNet.h; here it
+    // restarts the gain ramp from silence over FADE_UNMUTE_SECS.
+    //
+    // Only zoneMuted. masterMuted is the Windows taskbar mute, mirrored to the
+    // node by every host_audio_sync, and it must never touch the ramp: a
+    // volume write on the PC arrives as masterMuted=false, and with the master
+    // in this test every volume change faded the room up from silence over 2 s
+    // - the volume control "broke" after the first tick.
+    static bool  prev_muted = false;
+    bool         muted_now  = zone_muted;
+    if (g_unmute_fade_pending || (prev_muted && !muted_now)) {
+        g_unmute_fade_pending = false;
+        fade_gain = 0.0f;
+        fade_step = 1.0f / ((float)SAMPLE_RATE * FADE_UNMUTE_SECS);
+        fade_on_resume = false;      // the mute ramp replaces the resume ramp
+    }
+    prev_muted = muted_now;
+
     if (fade_on_resume && gain > 0.0f) {
         fade_on_resume = false;
         fade_gain = 0.0f;

@@ -106,6 +106,16 @@ volatile bool  master_muted             = false;
 volatile float master_volume_multiplier = 1.0f;
 volatile float zone_volume_multiplier   = 1.0f;
 volatile bool  zone_muted               = false;
+// [mute-unmute-fade] A room unmute used to snap the gain from 0 straight back
+// to full, which on a 100 W amp is heard as a pop, not as a start. The mixer
+// watches this flag: any 1 -> 0 transition of the mute state (room, node or
+// master) restarts the gain ramp from silence over FADE_UNMUTE_SECS. Set from
+// the control/registration/web handlers only (EVDPNet.h, EVDPWeb.h), never
+// from the audio task, so it can be a plain flag.
+volatile bool  g_unmute_fade_pending    = false;
+// How long the ramp back in lasts. 2 s was asked for: long enough that the
+// unmute is heard as a fade-in, short enough not to feel like a slow start.
+static const float FADE_UNMUTE_SECS = 2.0f;
 
 volatile int audio_prebuffer     = AUDIO_PREBUFFER;
 volatile int audio_queue_target  = AUDIO_QUEUE_TARGET;
