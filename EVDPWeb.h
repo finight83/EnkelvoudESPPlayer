@@ -1909,6 +1909,16 @@ inline void loadStoredPreferences() {
 // to now, so the status page can start a fresh measurement window without
 // rebooting the node. Nothing else is touched: WiFi, the Opus decoder, the
 // playout scheduler, and the queue all keep running. Only the numbers change.
+// [api-restart] Remote restart for the server's "Restart Nodes" button. The
+// reply goes out first so the caller sees 200 before the socket drops.
+volatile bool g_restartRequested = false;
+
+inline void handleApiRestart() {
+    if (evdRejectCrossOrigin()) return;
+    server.send(200, "application/json", "{\"ok\":true,\"restarting\":true}");
+    g_restartRequested = true;
+}
+
 inline void handleStatsReset() {
     if (evdRejectCrossOrigin()) return;
     stat_packets_received    = 0;
@@ -2055,6 +2065,8 @@ inline void registerAppRoutes() {
     server.on("/api/health",  HTTP_GET,  handleGetHealth);
     server.on("/api/cfg",     HTTP_GET,  handleApiCfg);      // [v1.1.2-cfg-fetch]
     server.on("/api/stats/reset", HTTP_POST, handleStatsReset);
+    server.on("/api/restart", HTTP_POST, handleApiRestart);
+
     server.on("/status",      HTTP_GET,  handleStatusPage);
 }
 

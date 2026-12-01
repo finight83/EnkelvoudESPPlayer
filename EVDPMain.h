@@ -282,6 +282,12 @@ void setup() {
 }
 
 void loop() {
+  // [api-restart] Serviced here so the HTTP reply has time to leave.
+  if (g_restartRequested) {
+    delay(250);
+    log_message("[api] restart requested over HTTP");
+    ESP.restart();
+  }
     if (digitalRead(RESET_PIN) == LOW) {
         if (!reset_button_pressed) {
             reset_button_pressed = true;
