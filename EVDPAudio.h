@@ -53,6 +53,12 @@ static const float    FADE_SHORT_SECS    = 0.005f;
 // human makes.
 static const uint32_t FADE_RESUME_GAP_MS = 500;
 
+// [fade-loop-guard] Minimum spacing between two SOFT ramps. A boot that
+// rebuffers repeatedly would otherwise restart the 2 s ramp every time playout
+// resumed, which is heard as 10-15 s of the volume rising and being cut again.
+// Inside this window a resume gets the 5 ms declick instead.
+static const uint32_t FADE_SOFT_MIN_INTERVAL_MS = 10000;
+
 // ---- I2S init --------------------------------------------------------------
 // [i2s-ready] DAC readiness flags. Exposed via /api/health's i2sDac1Ready /
 // i2sDac2Ready so a dead DAC is visible on the dashboard, not just serial.
@@ -456,32 +462,33 @@ inline void process_and_output_audio(const int16_t* in_pcm, int samples_per_chan
 
     if (fade_on_resume && gain > 0.0f) {
         fade_on_resume = false;
-        fade_gain = 0.0f;
-        // [fade-soft-start-2s] A resume is one of two things and they must not
-        // sound the same:
-        //
-        //   SOFT  - the node had NO audio at all for FADE_RESUME_GAP_MS or
-        //           more, or the session is new (boot / server epoch change).
-        //           That is a real stop-then-start: a pause/play on the PC or
-        //           phone, the server restarting, the node coming back from an
-        //           OTA. Ramp over FADE_SOFT_SECS (2.0 s) so it fades in.
-        //
-        //   SHORT - a rebuffer caused by a few dropped datagrams while the
-        //           producer was still sending. Nothing actually stopped, so a
-        //           2 s ramp would be heard as a swell on top of continuous
-        //           audio, not as a soft start. FADE_SHORT_SECS (5 ms) only
-        //           removes the step discontinuity.
-        //
-        // Before this the choice was made on g_session_fade_needed alone, and
-        // that flag is only set at boot and on an epoch change - so a
-        // pause/play, the commonest case of all, took the 5 ms path and was
-        // heard as a hard START. The gap length is measured at the
-        // fade_on_resume site below (see [fade-resume-gap]).
-        bool soft = g_session_fade_needed || (g_resume_gap_ms >= FADE_RESUME_GAP_MS);
-        float fade_secs = soft ? FADE_SOFT_SECS : FADE_SHORT_SECS;
-        g_session_fade_needed = false;
-        g_resume_gap_ms = 0;
-        fade_step = 1.0f / ((float)SAMPLE_RATE * fade_secs);
+        // [fade-loop-guard] A boot that rebuffers a few times used to re-arm the
+        // 2 s soft ramp on EVERY buffering -> playing transition, so the node
+        // faded in, got cut, faded in again: 10-15 s of rising and falling
+        // audio before it settled. Two guards, both local to the node:
+        //   1. never restart a ramp that is still running - if the gain has not
+        //      reached 1.0 yet, keep going from where it is
+        //   2. at most one SOFT ramp per FADE_SOFT_MIN_INTERVAL_MS; any further
+        //      resume inside that window gets the 5 ms declick instead
+        static uint32_t last_soft_fade_ms = 0;
+        const bool ramp_in_progress = (fade_gain < 1.0f);
+        if (ramp_in_progress) {
+            g_resume_gap_ms = 0;
+            // fall through with the existing step: no reset, no re-arm
+        } else {
+            bool soft = g_session_fade_needed || (g_resume_gap_ms >= FADE_RESUME_GAP_MS);
+            const uint32_t now_ms = millis();
+            if (soft && last_soft_fade_ms != 0 &&
+                (uint32_t)(now_ms - last_soft_fade_ms) < FADE_SOFT_MIN_INTERVAL_MS) {
+                soft = false;                      // too soon: declick only
+            }
+            if (soft) last_soft_fade_ms = now_ms;
+            g_session_fade_needed = false;
+            g_resume_gap_ms = 0;
+            fade_gain = 0.0f;
+            fade_step = 1.0f / ((float)SAMPLE_RATE *
+                                (soft ? FADE_SOFT_SECS : FADE_SHORT_SECS));
+        }
     }
 
     const float step = (float)samples_per_channel / (float)out_samples;
