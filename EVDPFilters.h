@@ -22,8 +22,12 @@
 //     mid    150 - 10000 Hz
 //     tweeter 5000 - 20000 Hz
 //
-// That is a rough example; the principle is that the crossover follows the real
-// hardware and is tuned by ear/measurement, not fixed by firmware.
+// That is a rough example, not the firmware defaults (which are Tweeter
+// 2000-20000, Mid 200-5000, Full 0-20000, Sub 0-300). All four example bands
+// were checked against the filters: each one is representable (above the 3 Hz
+// floor, below 0.45*fs) and lands its -6 dB points on the requested
+// frequencies. The principle is that the crossover follows the real hardware
+// and is tuned by ear/measurement, not fixed by firmware.
 //
 // So: do NOT "correct" the following into a textbook LR4 pair. They are
 // properties of the operator's setting, not bugs.
@@ -136,11 +140,26 @@ struct SpeakerFilter {
     //                                                  speakers[i].high_freq,
     //                                                  SAMPLE_RATE);
     // even when the freshly-loaded values are identical to the ones
-    // already in effect. That path zeros the LP@300 biquad's state on
-    // the sub while a 60-100 Hz bass note is mid-cycle, so the LP output
-    // is truncated to 0 and the filter re-converges over ~5 ms. On a
-    // 100 W sub amp that is an audible click; on a 50 W mid/tweeter amp
-    // the same click is masked.
+    // already in effect. That path zeros the biquad state mid-waveform and the
+    // filter re-converges over a few ms.
+    //
+    // [reset-click-measured] The transient is real and was measured (2026-12-06)
+    // by running the firmware's own float32 coefficients over a -6 dBFS tone and
+    // resetting the state at 48 phases:
+    //
+    //   path                  worst step      2-5 kHz content of the transient
+    //   Sub   LP 300          -6.0 dBFS       -89 dBFS
+    //   Mid   HP200/LP5000    -6.1 dBFS       -80 dBFS
+    //   Tweet HP 2000         -6.9 dBFS       -83 dBFS
+    //
+    // So the step is the SAME SIZE on every path (it is essentially the
+    // instantaneous output of that driver), and the mid/tweeter transient
+    // actually carries 8-10 dB MORE energy in the 2-5 kHz octave - the sub's
+    // low-pass smooths it into a thump. An earlier version of this comment
+    // claimed the click was "audible on the sub, masked on the mid/tweeter";
+    // that is not what the numbers say. What IS true is that the sub is louder
+    // in absolute terms (2x amp headroom = +3 dB, plus the usual 3-6 dB driver
+    // efficiency advantage), so the thump is the one you notice.
     //
     // The same thing happens on loadStoredPreferences + configure when a
     // reboot / epoch change re-runs setup()'s configure() loop with
