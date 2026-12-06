@@ -9,6 +9,39 @@
 #include <Arduino.h>
 #include <cmath>
 
+// ============================================================================
+//  DESIGN INTENT - per-driver bands, NOT a fixed complementary crossover
+// ============================================================================
+// Each node drives up to 4 drivers, and every driver gets its own high-pass and
+// low-pass pair set by two sliders. The bands are DELIBERATELY allowed to
+// overlap or to leave a gap, because the operator is matching them to the
+// drivers actually installed, for example:
+//
+//     sub      0 -    90 Hz
+//     woofer  80 -   200 Hz
+//     mid    150 - 10000 Hz
+//     tweeter 5000 - 20000 Hz
+//
+// That is a rough example; the principle is that the crossover follows the real
+// hardware and is tuned by ear/measurement, not fixed by firmware.
+//
+// So: do NOT "correct" the following into a textbook LR4 pair. They are
+// properties of the operator's setting, not bugs.
+//
+//   * Overlapping bands SUM (+6 dB where two drivers cover the same octave).
+//     The per-driver volume slider is the trim for that.
+//   * A gap between bands is allowed and is heard as a suck-out. Filling it is
+//     a setting choice, not a firmware requirement.
+//   * LR4's flat-sum property only holds when two bands share a frequency.
+//     Sharing is optional here.
+//
+// What IS still a real fault, and what this file should keep enforcing:
+//   - a filter silently bypassed by the 20 Hz / 0.44*fs gate (the value shown
+//     in the UI is then not in effect),
+//   - low > high, which cannot be represented as a band,
+//   - coefficients built for a different sample rate than the one in use.
+// ============================================================================
+
 struct Biquad {
     // [biquad-default-init] In-class initialisers so a stack-local Biquad is
     // always safe: `process()` checks `active` before reading coefficients,
