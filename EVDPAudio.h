@@ -176,9 +176,9 @@ inline int16_t softLimitToInt16(float x) {
     // Rational knee instead of two tanhf calls. tanhf is ~50-100 cycles
     // on ESP32-S3 (no HW transcendental unit); this is one abs + one
     // div. Behaviour: exact passthrough below |x| = 0.9, monotonically
-    // softer above, asymptote at |x| = 1.0. Note: the knee curve differs
-    // slightly from tanh at moderate overdrive (0.95 vs 0.976 at x=1.0)
-    // — audible only as slightly earlier compression on hot material.
+    // softer above, asymptote at |x| = 1.0 (y = 0.95 at x = 1.0). The knee
+    // differs from a tanh curve at moderate overdrive, heard as slightly
+    // earlier compression on hot material.
     const float ax = x < 0.0f ? -x : x;
     // [softlimit-drop-dead-clip]
     // |x| <= 0.9 guarantees s in [-29490.3, 29490.3], so the old clip

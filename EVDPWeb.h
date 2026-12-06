@@ -567,9 +567,10 @@ inline void handleGetVolume() {
 }
 
 inline bool validate_and_update_crossover(float &low, float &high, float max_freq) {
-    // Hard ceiling: anything >= 0.45*fs is silently bypassed by
-    // Biquad::setLowpass / setHighpass (see EVDPFilters.h). 0.44*fs
-    // keeps a margin so the requested cutoff is always representable.
+    // Hard ceiling: Biquad::setLowpass / setHighpass refuse anything at or
+    // above 0.45*fs (see EVDPFilters.h) and flag it via gateRejected, which
+    // the boot path logs. 0.44*fs keeps a margin so a value that passes this
+    // check is always representable and never lands in the refused range.
     const float HARD_CAP = (float)SAMPLE_RATE * 0.44f;
     if (max_freq > HARD_CAP) max_freq = HARD_CAP;
     if (low < 0.0f) low = 0.0f;
@@ -1613,10 +1614,11 @@ inline void handleSave() {
             speakers[i].source = v;
         }
         if (freqChanged) {
-            // [save-crossover-cap] Same 0.44*fs hard cap the realtime path
-            // already applies (see validate_and_update_crossover). Without
-            // this, a direct POST /save?spk_low_0=25000 lands a value the
-            // Biquad silently rejects (active=false, filter bypassed) and
+            // [save-crossover-cap] 0.44*fs here, just under the 0.45*fs ceiling
+            // Biquad itself enforces (see validate_and_update_crossover).
+            // Without this, a direct POST /save?spk_low_0=25000 lands a value
+            // the Biquad refuses (active=false, gateRejected set, so it IS
+            // logged, but the operator gets "Saved successfully!") and
             // the operator gets "Saved successfully!" for a speaker that
             // is now full-band. Also enforces low <= high, which the
             // previous code did not: low=5000 / high=1000 would create an
@@ -1857,10 +1859,11 @@ inline void loadStoredPreferences() {
             localSpeakers[i].source = src;
         }
 
-        // [nvs-crossover-validate] Same 0.44*fs hard cap that the live
-        // paths (handlePostVolume / handleSave) now apply. Without this,
-        // NVS written by any firmware build before save-crossover-cap
-        // can contain out-of-range values (25000 Hz is what Biquad::
+        // [nvs-crossover-validate] The same 0.44*fs cap the live paths
+        // (handlePostVolume / handleSave) apply, just under the 0.45*fs
+        // ceiling Biquad enforces. Without this, NVS written by any firmware
+        // build before save-crossover-cap can contain out-of-range values
+        // (25000 Hz is what Biquad::
         // setHighpass silently rejects), and the very first configure()
         // call in setup() or handleCancel() then leaves the filter
         // bypassed for the rest of the boot. The user sees full-band

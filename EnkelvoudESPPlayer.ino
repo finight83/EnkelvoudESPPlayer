@@ -1,6 +1,6 @@
 
 // Must match node_X.Y.Z.bin filename on the server side.
-#define FW_VERSION "2.8.9.1"   // room unmute fades in over 2 s; volume untouched
+#define FW_VERSION "2.9.3"   // room unmute fades in over 2 s; volume untouched
 
 /*
   ============================================================================
@@ -110,19 +110,18 @@
   EVDPFilters.h
       4th-order Linkwitz-Riley crossover primitives. Self-contained
       (only <Arduino.h> + <cmath>). Defines:
-        struct Biquad      — setLowpass/setHighpass (with `active` gating
-                             and state reset), setHighpassForce() (for
-                             internal fixed sub-sonic HP below the user-
-                             facing 20 Hz floor), process(x).
+        struct Biquad      — setLowpass/setHighpass (with `active` gating,
+                             a 3 Hz .. 0.45*fs numerical gate that reports
+                             refusals through `gateRejected`, and state
+                             reset), process(x).
         struct SpeakerFilter — hp1/hp2 (LR2×2 = LR4 high-pass),
-                               lp1/lp2 (LR2×2 = LR4 low-pass),
-                               dc1/dc2 (LR4 sub-sonic HP at 15 Hz, always
-                               on, state preserved across reconfigures),
-                               configure(low, high, fs) with idempotency
-                               gate (_prev_low/_prev_high) so a repeated
-                               configure() does not reset live biquad
-                               state mid-waveform, process(x) chaining
-                               all six sections.
+                               lp1/lp2 (LR2×2 = LR4 low-pass) and nothing
+                               else: the per-driver sliders are the whole
+                               crossover, configure(low, high, fs) with an
+                               idempotency gate on (low, high, fs) so a
+                               repeated configure() does not reset live
+                               biquad state mid-waveform, process(x)
+                               chaining the four sections.
       The [configure-idempotent] invariant is load-bearing: handleSave,
       handleCancel, and the boot-time configure loop all call configure()
       even when the user's values did not change, and without the gate

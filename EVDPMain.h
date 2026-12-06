@@ -100,8 +100,25 @@ void setup() {
                     " name='" + String(friendly_name) + "'");
     }
 
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 4; i++) {
         speaker_filters[i].configure(speakers[i].low_freq, speakers[i].high_freq, SAMPLE_RATE);
+        // [filter-gate-warn] A slider value the DSP refuses must not be silent:
+        // a 2 Hz high-pass used to be accepted by the UI and quietly do nothing
+        // (the gate floor is 3 Hz, so 19 Hz is perfectly valid now).
+        if (speaker_filters[i].anyGateRejected()) {
+            log_warn(String("[Xover] '") + speakers[i].name + "' wants " +
+                     String(speakers[i].low_freq) + "-" + String(speakers[i].high_freq) +
+                     " Hz but the filter gate refused one edge (allowed " +
+                     String((int)EVD_FILTER_MIN_HZ) + " Hz .. " +
+                     String((int)(SAMPLE_RATE * 0.45f)) + " Hz); it is bypassed.");
+        }
+        if (speaker_filters[i].bandClamped()) {
+            log_warn(String("[Xover] '") + speakers[i].name + "' has low(" +
+                     String(speakers[i].low_freq) + ") >= high(" +
+                     String(speakers[i].high_freq) +
+                     "); the low-pass was dropped, driver runs from its high-pass up.");
+        }
+    }
 
     // [audio-config-mutex] Must exist before the audio task is created.
     g_audio_config_mutex = xSemaphoreCreateMutex();

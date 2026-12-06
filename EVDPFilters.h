@@ -35,12 +35,30 @@
 //   * LR4's flat-sum property only holds when two bands share a frequency.
 //     Sharing is optional here.
 //
-// What IS still a real fault, and what this file should keep enforcing:
-//   - a filter silently bypassed by the 20 Hz / 0.44*fs gate (the value shown
-//     in the UI is then not in effect),
-//   - low > high, which cannot be represented as a band,
-//   - coefficients built for a different sample rate than the one in use.
+// What this file DOES enforce, because these are faults rather than choices:
+//   - a cutoff outside 3 Hz .. 0.45*fs is refused (float32 cannot represent the
+//     poles below that, and nothing exists above Nyquist). Refused means the
+//     value is NOT in effect AND is reported: see Biquad::gateRejected and the
+//     boot warning in EVDPMain.h. It is never silently wrong.
+//   - low > high cannot be represented as a band: the HP is kept, the LP is
+//     dropped, and SpeakerFilter::bandClamped() reports it.
+//   - coefficients are tied to the sample rate they were built for: configure()
+//     re-runs if fs changes.
 // ============================================================================
+
+// [filter-min-hz] The ONLY floor left is numerical, not a policy. In float32 the
+// spacing just below 1.0 is 2^-24, so cos(w0) stops being distinguishable from
+// 1.0 once w0^2/2 < 2^-23:
+//     cos(w0) ~ 1 - w0^2/2,   w0 = 2*pi*f/fs
+//     w0 > sqrt(2^-23) = 3.45e-4  =>  f > 3.45e-4 * 48000 / (2*pi) ~= 2.6 Hz
+// 3 Hz therefore keeps a margin on the pole location. Below it a1/a2 collapse
+// toward each other and the filter misbehaves, so a value under 3 Hz is refused
+// AND logged (see Biquad::gateRejected / SpeakerFilter::anyGateRejected).
+//
+// There is deliberately NO other hidden high-pass: the per-driver sliders are
+// the only thing that decides the crossover. A driver set to 0 Hz is unfiltered
+// at the bottom, and if DC/rumble protection is wanted it is set on the slider.
+static const float EVD_FILTER_MIN_HZ = 3.0f;
 
 struct Biquad {
     // [biquad-default-init] In-class initialisers so a stack-local Biquad is
@@ -51,6 +69,11 @@ struct Biquad {
     float b0 = 0, b1 = 0, b2 = 0, a1 = 0, a2 = 0;
     float z1 = 0, z2 = 0;
     bool  active = false;
+    // [filter-gate-visible] True when the caller asked for a filter that this
+    // gate refused (fc outside 3 Hz .. 0.45*fs, or fc = 0 meaning "off"). The
+    // value is then NOT in effect, which used to happen silently: a 2 Hz
+    // high-pass was accepted by the UI and quietly did nothing.
+    bool  gateRejected = false;
 
     void reset() { 
         b0 = b1 = b2 = a1 = a2 = 0; 
@@ -59,7 +82,8 @@ struct Biquad {
     }
     
     void setLowpass(float fc, float fs) {
-        active = (fc >= 20.0f && fc < fs * 0.45f);
+        active = (fc >= EVD_FILTER_MIN_HZ && fc < fs * 0.45f);
+        gateRejected = (!active && fc > 0.0f);
         if (!active) { reset(); return; }
         float w0 = 6.28318530718f * fc / fs;
         float cw = cosf(w0), sw = sinf(w0), al = sw / 1.41421356237f;
@@ -73,7 +97,8 @@ struct Biquad {
     }
     
     void setHighpass(float fc, float fs) {
-        active = (fc >= 20.0f && fc < fs * 0.45f);
+        active = (fc >= EVD_FILTER_MIN_HZ && fc < fs * 0.45f);
+        gateRejected = (!active && fc > 0.0f);
         if (!active) { reset(); return; }
         float w0 = 6.28318530718f * fc / fs;
         float cw = cosf(w0), sw = sinf(w0), al = sw / 1.41421356237f;
@@ -86,31 +111,6 @@ struct Biquad {
         z1 = z2 = 0;
     }
     
-    // [highpass-force]
-    // Unconditional HP coefficient computation — no fc >= 20 Hz gate.
-    // For internal fixed filters (sub-sonic DC/rumble HP) that need a
-    // cutoff below the user-facing 20 Hz floor. The caller guarantees
-    // fc is a safe numeric value (see SpeakerFilter::configure, 8 Hz).
-    //
-    // At fc=8 Hz / fs=48000 the RBJ coefficients are all representable
-    // in float32 (a2 ≈ 0.99852, pole radius 0.99926, distance from
-    // unit circle 7.4e-4 → ~8e-5 precision on the pole location). The
-    // 20 Hz gate exists to protect USERS from typing absurd values,
-    // not to protect the math.
-    void setHighpassForce(float fc, float fs) {
-        float w0 = 6.28318530718f * fc / fs;
-        float cw = cosf(w0), sw = sinf(w0), al = sw / 1.41421356237f;
-        float a0 = 1.0f + al;
-        b0 = (1.0f + cw) / (2.0f * a0);
-        b1 = -(1.0f + cw) / a0;
-        b2 = b0;
-        a1 = (-2.0f * cw) / a0;
-        a2 = (1.0f - al) / a0;
-        active = true;
-        z1 = z2 = 0;
-    }
-
-
     float process(float x) {
         if (!active) return x;
         float y = b0 * x + z1;
@@ -120,29 +120,9 @@ struct Biquad {
     }
 };
 
+
 struct SpeakerFilter {
     Biquad hp1, hp2, lp1, lp2;
-    // [subsonic-lr4] Replaces the previous 1st-order DCBlocker at 5 Hz.
-    // Two cascaded LR2 Butterworth sections (Q=0.707 each) give an LR4
-    // high-pass. At 15 Hz the response is flatter than 1st-order 5 Hz
-    // across 20-40 Hz (-0.60 dB at 20 Hz, -0.07 dB at 40 Hz) while
-    // cutting 5-15 Hz rumble much harder:
-    //     40 Hz   -0.07 dB
-    //     20 Hz   -0.60 dB
-    //     15 Hz   -6.00 dB   <- LR4 cutoff
-    //     10 Hz  -12.0 dB
-    //      5 Hz  -30.0 dB
-    //      2 Hz  -60.0 dB
-    // Both sections use the same fc=15 Hz, so the pair is a proper LR4
-    // and phase is uniform across all four speakers (all use the same
-    // two sections, so relative phase between speakers is preserved).
-    //
-    // This is the ONLY high-pass below the user-facing 20 Hz floor.
-    // The Sub speaker defaults to low_freq=0 (HP bypassed) and would
-    // otherwise be exposed to everything from DC to 300 Hz — including
-    // turntable rumble, HVAC rumble, foot-fall, room modes, and the
-    // LF tail of every transient.
-    Biquad dc1, dc2;                    // LR4 HP at 15 Hz (two LR2 halves)
 
     // [configure-idempotent]
     // BUGFIX. The previous configure() unconditionally reset hp1/hp2/
@@ -167,44 +147,52 @@ struct SpeakerFilter {
     // identical values, and on any future caller that follows the
     // "reconfigure always" pattern.
     //
-    // Fix: store the last (low, high) that actually took effect and
-    // skip the reset entirely when the caller repeats them. -1 is the
-    // sentinel because the user-facing floor is 0 Hz (Biquad treats
-    // < 20 Hz as "bypass" for the user-facing HP/LP, but the values
-    // themselves are always >= 0 in the NVS and in the JSON API).
+    // Fix: store the last (low, high, fs) that actually took effect and skip
+    // the reset entirely when the caller repeats them. -1 is the sentinel
+    // because every real value is >= 0 (0 means "off" / bypass, and the gate
+    // refuses anything under 3 Hz), so -1 can never collide with a setting.
     int _prev_low  = -1;
     int _prev_high = -1;
+    int _prev_fs   = -1;      // [filter-fs-key] coefficients depend on fs too
+    // [invalid-band] low >= high cannot be represented as a band. The HP is kept
+    // (it is what protects a tweeter) and the LP is dropped, so the driver plays
+    // from its HP upwards instead of going silent.
+    bool _bandClamped = false;
+    bool bandClamped() const { return _bandClamped; }
+    bool anyGateRejected() const {
+        return hp1.gateRejected || lp1.gateRejected || hp2.gateRejected || lp2.gateRejected;
+    }
 
     void configure(int low, int high, int fs) {
-        // Idempotency gate. Skip only when the caller is repeating the
-        // SAME pair that this filter is already configured for. A real
-        // edit (any change to low or high) still resets state, which is
-        // what we want: new coefficients with stale z1/z2 produce a
-        // click, but old coefficients with stale z1/z2 produce nothing.
-        if (low == _prev_low && high == _prev_high) {
+        // Idempotency gate. Skip only when the caller repeats the SAME
+        // (low, high, fs) this filter is already configured for. A real edit -
+        // any change to low, high or fs - still resets state, which is what we
+        // want: new coefficients with stale z1/z2 produce a click, but old
+        // coefficients with stale z1/z2 produce nothing.
+        if (low == _prev_low && high == _prev_high && fs == _prev_fs) {
             return;
         }
         _prev_low  = low;
         _prev_high = high;
+        _prev_fs   = fs;
+        _bandClamped = false;
+        if (low > 0 && high > 0 && low >= high) {
+            high = 0;                 // keep the HP, drop the impossible LP
+            _bandClamped = true;
+        }
 
-        // [preserve-subsonic-state] Same rationale as the old DCBlocker:
-        // the user-facing HP/LP biquads MUST be reset (new coefficients
-        // -> stale z1/z2 = click) but the subsonic filter MUST NOT lose
-        // state mid-stream. Save z1/z2 of both halves, then restore them
-        // after the coefficient swap. Numerically exact because
-        // setHighpassForce() zeroes z1/z2 at the end.
-        float z1_1 = dc1.z1, z2_1 = dc1.z2;
-        float z1_2 = dc2.z1, z2_2 = dc2.z2;
+        // [no-hidden-filters] The HP/LP pairs are the entire crossover. There is
+        // no subsonic stage behind them any more: a driver's band is exactly
+        // what its two sliders say. A slider value the user sets below 3 Hz is
+        // refused and logged rather than silently applied. State is reset
+        // because the coefficients change; that is the correct behaviour (new
+        // coefficients with stale z1/z2 click).
         hp1.reset(); hp2.reset(); lp1.reset(); lp2.reset();
         hp1.setHighpass((float)low,  (float)fs);
         hp2.setHighpass((float)low,  (float)fs);
         lp1.setLowpass ((float)high, (float)fs);
         lp2.setLowpass ((float)high, (float)fs);
-        // [subsonic-hp-15hz] Was 8 Hz. See the block comment on dc1/dc2.
-        dc1.setHighpassForce(15.0f, (float)fs);
-        dc2.setHighpassForce(15.0f, (float)fs);
-        dc1.z1 = z1_1; dc1.z2 = z2_1;
-        dc2.z1 = z1_2; dc2.z2 = z2_2;
+
     }
 
     float process(float x) {
@@ -212,8 +200,6 @@ struct SpeakerFilter {
         x = hp2.process(x);
         x = lp1.process(x);
         x = lp2.process(x);
-        x = dc1.process(x);            // 15 Hz LR2 HP (first half)
-        x = dc2.process(x);            // 15 Hz LR2 HP (second half) -> LR4
         return x;
     }
 };
