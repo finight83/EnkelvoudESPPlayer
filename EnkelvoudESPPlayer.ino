@@ -1,6 +1,6 @@
 
 // Must match node_X.Y.Z.bin filename on the server side.
-#define FW_VERSION "2.9.3"   // room unmute fades in over 2 s; volume untouched
+#define FW_VERSION "2.9.4"   // source-switch fade loop capped; unmute fade unchanged
 
 /*
   ============================================================================
