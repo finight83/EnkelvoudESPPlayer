@@ -53,11 +53,18 @@ static const float    FADE_SHORT_SECS    = 0.005f;
 // human makes.
 static const uint32_t FADE_RESUME_GAP_MS = 500;
 
-// [fade-loop-guard] Minimum spacing between two SOFT ramps. A boot that
-// rebuffers repeatedly would otherwise restart the 2 s ramp every time playout
-// resumed, which is heard as 10-15 s of the volume rising and being cut again.
-// Inside this window a resume gets the 5 ms declick instead.
-static const uint32_t FADE_SOFT_MIN_INTERVAL_MS = 10000;
+// [fade-loop-guard] Minimum spacing between two SOFT ramps. A boot or a
+// Bluetooth source switch that rebuffers for a while used to restart the 2 s
+// ramp every time playout resumed, heard as a soft loop that lasted minutes.
+// Inside this window a resume gets the 5 ms declick instead. 10 s was too
+// short: the settling after a source switch can easily run past it.
+static const uint32_t FADE_SOFT_MIN_INTERVAL_MS = 60000;
+
+// [fade-wall-cap] The ramp advances per audio sample, not per wall-clock
+// millisecond. A stream that keeps rebuffering therefore stretches a 2 s ramp
+// over minutes of rising-then-cut bursts. If a SOFT ramp is still incomplete
+// after this long in real time, finish the remainder with the 5 ms declick.
+static const uint32_t FADE_SOFT_MAX_WALL_MS = 4000;
 
 // ---- I2S init --------------------------------------------------------------
 // [i2s-ready] DAC readiness flags. Exposed via /api/health's i2sDac1Ready /
@@ -439,6 +446,8 @@ inline void process_and_output_audio(const int16_t* in_pcm, int samples_per_chan
 
     static float fade_gain = 1.0f;
     static float fade_step = 1.0f / ((float)SAMPLE_RATE * FADE_SHORT_SECS);
+    static uint32_t last_soft_fade_ms = 0;
+    static uint32_t soft_fade_started_ms = 0;
 
     // [mute-unmute-fade] Unmuting a room used to snap the gain from 0 back to
     // full in one sample, which the amps play as a pop. Any 1 -> 0 edge of the
@@ -457,24 +466,31 @@ inline void process_and_output_audio(const int16_t* in_pcm, int samples_per_chan
         fade_gain = 0.0f;
         fade_step = 1.0f / ((float)SAMPLE_RATE * FADE_UNMUTE_SECS);
         fade_on_resume = false;      // the mute ramp replaces the resume ramp
+        soft_fade_started_ms = 0;    // the wall cap must not cut an unmute ramp
     }
     prev_muted = muted_now;
 
     if (fade_on_resume && gain > 0.0f) {
         fade_on_resume = false;
-        // [fade-loop-guard] A boot that rebuffers a few times used to re-arm the
-        // 2 s soft ramp on EVERY buffering -> playing transition, so the node
-        // faded in, got cut, faded in again: 10-15 s of rising and falling
-        // audio before it settled. Two guards, both local to the node:
+        // [fade-loop-guard] A boot or source switch that rebuffers a few times
+        // used to re-arm the 2 s soft ramp on EVERY buffering -> playing
+        // transition, so the node faded in, got cut, faded in again. The
+        // guards are local to the node:
         //   1. never restart a ramp that is still running - if the gain has not
-        //      reached 1.0 yet, keep going from where it is
+        //      reached 1.0 yet, keep going from where it is;
         //   2. at most one SOFT ramp per FADE_SOFT_MIN_INTERVAL_MS; any further
-        //      resume inside that window gets the 5 ms declick instead
-        static uint32_t last_soft_fade_ms = 0;
+        //      resume inside that window gets the 5 ms declick instead;
+        //   3. [fade-wall-cap] do not let rebuffering stretch that one soft
+        //      ramp over minutes - finish it short after FADE_SOFT_MAX_WALL_MS.
         const bool ramp_in_progress = (fade_gain < 1.0f);
         if (ramp_in_progress) {
             g_resume_gap_ms = 0;
-            // fall through with the existing step: no reset, no re-arm
+            g_session_fade_needed = false;   // the running ramp already is the fade
+            if (soft_fade_started_ms != 0 &&
+                (uint32_t)(millis() - soft_fade_started_ms) >= FADE_SOFT_MAX_WALL_MS) {
+                fade_step = 1.0f / ((float)SAMPLE_RATE * FADE_SHORT_SECS);
+                soft_fade_started_ms = 0;
+            }
         } else {
             bool soft = g_session_fade_needed || (g_resume_gap_ms >= FADE_RESUME_GAP_MS);
             const uint32_t now_ms = millis();
@@ -482,7 +498,12 @@ inline void process_and_output_audio(const int16_t* in_pcm, int samples_per_chan
                 (uint32_t)(now_ms - last_soft_fade_ms) < FADE_SOFT_MIN_INTERVAL_MS) {
                 soft = false;                      // too soon: declick only
             }
-            if (soft) last_soft_fade_ms = now_ms;
+            if (soft) {
+                last_soft_fade_ms = now_ms;
+                soft_fade_started_ms = now_ms;
+            } else {
+                soft_fade_started_ms = 0;
+            }
             g_session_fade_needed = false;
             g_resume_gap_ms = 0;
             fade_gain = 0.0f;
