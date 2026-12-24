@@ -171,6 +171,12 @@ inline void handleServerEpoch(uint32_t epoch) {
     if (firstObs) return;
     if (!changed) return;
 
+    // [server-handover-state] A new epoch is a new server session. Drop the
+    // per-server filters/guards before the new server's registration/ctrl
+    // fields are parsed, so its sourceSampleRate and bufferMs are adopted
+    // fresh rather than measured against the old server.
+    resetPerServerState();
+
     server_clock_synced   = false;
     g_have_rtt_sync        = false;
     g_audio_compat_state   = AUDIO_COMPAT_UNKNOWN;
@@ -211,6 +217,22 @@ inline void handleServerEpoch(uint32_t epoch) {
     statCorrectorFramesPeakThisSec  = 0;
     statCorrectorFramesPeakLastSec  = 0;
     stat_total_correction_samples   = 0;
+}
+
+// [server-handover-now] Adopt a different server immediately. Called from
+// server_ready and from discovery whenever the server IP changes: the new
+// server's audio must not be scheduled against the old clock or measured with
+// the old per-server filters. The first clock-sync/registration message from
+// the new server supplies its epoch and re-establishes the clock.
+inline void beginServerAdoption() {
+    resetPerServerState();
+    server_clock_synced   = false;
+    g_have_rtt_sync        = false;
+    g_audio_compat_state   = AUDIO_COMPAT_UNKNOWN;
+    g_force_resync         = true;
+    g_force_reregister     = true;
+    g_session_fade_needed  = true;
+    g_current_offset_rtt   = 0xFFFFFFFFu;
 }
 
 // ---- Encoder info (shared by registration response and ctrl push) ----------
@@ -827,6 +849,7 @@ inline void discover_server() {
         if (mdnsIp != IPAddress(0, 0, 0, 0)) {
             serverIP    = mdnsIp;
             serverFound = true;
+            beginServerAdoption();
             log_message(String("[Discovery] mDNS ") + host +
                         " -> " + serverIP.toString());
             return;
@@ -837,12 +860,16 @@ inline void discover_server() {
 
     // ---- 2. UDP broadcast --------------------------------------------------
     log_message("[Discovery] Broadcasting UDP DISCOVER (5 s)...");
-    if (discoverServerViaUdp(5000)) return;
+    if (discoverServerViaUdp(5000)) {
+        beginServerAdoption();
+        return;
+    }
 
     // ---- 3. We are already on the server's AP? -----------------------------
     if (WiFi.SSID() == String(SERVER_AP_SSID)) {
         serverIP    = IPAddress(192, 168, 4, 1);
         serverFound = true;
+        beginServerAdoption();
         log_message("[Discovery] On server AP, using 192.168.4.1");
         return;
     }
@@ -1810,7 +1837,7 @@ inline void udpAudioTask(void *pvParameters) {
             serverIP                  = srcIp;
             serverFound               = true;
             ts_last_server_contact_ms = millis();
-            g_force_reregister        = true;
+            beginServerAdoption();
           } else {
             static uint32_t lastBadCtrlLogMs = 0;
             if (millis() - lastBadCtrlLogMs > 1000) {
@@ -2011,6 +2038,7 @@ inline void networkTask(void *pvParameters) {
           if (tryJoinServerAccessPoint()) {
             serverIP    = IPAddress(192, 168, 4, 1);
             serverFound = true;
+            beginServerAdoption();
             setupMulticastSockets();
           }
         }
@@ -2272,6 +2300,7 @@ inline void serverWatcherTask(void *pvParameters) {
         // point of the probe. No need to run the full discovery dance.
         serverIP    = IPAddress(192, 168, 4, 1);
         serverFound = true;
+        beginServerAdoption();
 
         if (!setupMulticastSockets()) {
             log_message("[SrvWatch] Multicast join failed on STA side.");

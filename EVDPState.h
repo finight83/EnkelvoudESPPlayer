@@ -781,12 +781,17 @@ volatile uint16_t stat_hz_centroid_hz = 0;   // ZCR proxy for spectral centroid,
 // The clamp to delayMs / 2 keeps the headroom floor: even if the smoothing
 // lags a genuine latency step, netLat cannot exceed half of playout, so
 // target cannot fall below 1 frame + the 2-frame floor below.
+// [server-handover-state] This EMA describes the server we were talking to.
+// Keep it out of a function-static so a new server can reset it.
+volatile uint32_t g_queue_target_lat_ema = 0;
+
 inline int computeQueueTargetSmoothed(int delayMs) {
-    static uint32_t ema_lat = 0;
+    uint32_t ema_lat = g_queue_target_lat_ema;
     uint32_t instantLat = last_node_latency_ms;
     if (instantLat == 0) instantLat = 20;         // boot / post-flush default
     if (ema_lat == 0)    ema_lat = instantLat;    // first observation
     else                 ema_lat = (ema_lat * 7 + instantLat) / 8;
+    g_queue_target_lat_ema = ema_lat;
 
     uint32_t netLat = ema_lat;
     if (netLat > (uint32_t)delayMs / 2) netLat = (uint32_t)delayMs / 2;
@@ -809,6 +814,26 @@ inline int computeQueueTargetSmoothed(int delayMs) {
     if (tgt < 2) tgt = 2;
     if (tgt > (AUDIO_QUEUE_LEN * 3) / 4) tgt = (AUDIO_QUEUE_LEN * 3) / 4;
     return tgt;
+}
+
+// [server-handover-state] Everything below describes the server we are
+// currently registered with. None of it may leak across a server switch:
+//  - g_last_recv_source_hz made the new server's sourceSampleRate look like a
+//    live 44.1->48 kHz change and forced an unnecessary rebuffer;
+//  - the bufferMs cross-channel guards let the old server's buffer value veto
+//    the new one for up to 10 s;
+//  - last_node_latency_ms / its EMA skewed the new server's queue target, and
+//    the resulting target drop made auto-recover drain the queue repeatedly.
+inline void resetPerServerState() {
+    g_last_recv_source_hz = 0;
+    last_server_buffer_ms = -1;
+    last_reg_buffer_ms    = -1;
+    last_ctrl_buffer_ms   = -1;
+    ts_last_reg_buffer_ms  = 0;
+    ts_last_ctrl_buffer_ms = 0;
+    g_auto_expand_ms      = 0;
+    last_node_latency_ms  = 20;
+    g_queue_target_lat_ema = 0;
 }
 
 // ---- Timestamps (millis() of last event, 0 = never) ------------------------
