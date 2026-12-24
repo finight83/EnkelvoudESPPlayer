@@ -840,8 +840,27 @@ inline void discover_server() {
     // address any more (it was how a node ended up stranded on a dead static
     // IP). Discovery is always: fixed mDNS name, UDP broadcast, SoftAP.
 
-    // ---- 1. Fixed mDNS server name ----------------------------------------
+    // ---- 1. mDNS: advertised server service, then legacy fixed host --------
     {
+        // [mdns-service-name] The server's display name is user-configurable,
+        // so the leader advertises <name>.local rather than the old fixed
+        // Enkelvoud.local. Browse the _enkelsrv._tcp service first; its
+        // address works no matter what the leader was renamed to.
+        int svcCount = MDNS.queryService("enkelsrv", "tcp");
+        for (int i = 0; i < svcCount; i++) {
+            IPAddress svcIp = MDNS.address(i);
+            if (svcIp != IPAddress(0, 0, 0, 0)) {
+                serverIP    = svcIp;
+                serverFound = true;
+                beginServerAdoption();
+                log_message(String("[Discovery] mDNS _enkelsrv._tcp -> ") +
+                            MDNS.hostname(i) + " @ " + svcIp.toString());
+                return;
+            }
+        }
+
+        // Legacy fallback for an unrenamed server or an older build that
+        // does not advertise the service.
         String host = String(DEFAULT_MDNS_HOST);
         if (!host.endsWith(".local") && host.indexOf('.') == -1)
             host += ".local";
@@ -854,8 +873,8 @@ inline void discover_server() {
                         " -> " + serverIP.toString());
             return;
         }
-        log_message(String("[Discovery] mDNS did not resolve ") + host +
-                    ", falling back to UDP");
+        log_message("[Discovery] mDNS service _enkelsrv._tcp / " + host +
+                    " not found, falling back to UDP");
     }
 
     // ---- 2. UDP broadcast --------------------------------------------------
