@@ -610,9 +610,11 @@ inline void handlePostVolume() {
                 volume_change_timestamp = millis();
             }
             if (!doc["muted"].isNull()) {
-                // [mute-unmute-fade-zone-only] The node mute is a setup switch,
-                // not a playback control; only the room mute fades back in.
-                node_muted = doc["muted"].as<bool>();
+                // [mute-unmute-fade-node] A node-level unmute should use the
+                // same restart ramp as the room and master mutes.
+                bool nm = doc["muted"].as<bool>();
+                if (node_muted && !nm) g_unmute_fade_pending = true;
+                node_muted = nm;
             }
             if (!doc["speaker_index"].isNull() && !doc["speaker_volume"].isNull()) {
                 int i = doc["speaker_index"].as<int>();

@@ -1,6 +1,6 @@
 
 // Must match node_X.Y.Z.bin filename on the server side.
-#define FW_VERSION "2.9.6"   // mDNS service discovery for renamed servers
+#define FW_VERSION "2.9.7"   // Windows master unmute uses the restart ramp
 
 /*
   ============================================================================

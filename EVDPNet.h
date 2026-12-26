@@ -511,11 +511,17 @@ inline void applyRegistrationResponse(const String &body) {
         master_volume_multiplier = v;
     }
     if (doc.containsKey("masterMuted") && doc["masterMuted"].is<bool>()) {
-        // [mute-unmute-fade-zone-only] No ramp here on purpose: masterMuted is
-        // the Windows taskbar mute, and the PC sends masterMuted=false with
-        // every volume change, so arming a fade on it made each volume move
-        // fade the room in over 2 s.
-        master_muted = doc["masterMuted"].as<bool>();
+        // [mute-unmute-fade-master] Edge-detect the Windows master mute too.
+        // Only a real muted -> unmuted transition arms the dedicated restart
+        // ramp; the PC repeats masterMuted=false on ordinary volume writes, so
+        // arming on the value itself would fade on every slider move. The
+        // server stops sending while Windows is muted, so without this edge
+        // the node normally gets the generic 5 ms resume declick (or no ramp
+        // at all if its queue never emptied) and the restart sounds like a
+        // pop on a high-gain amp.
+        bool mm = doc["masterMuted"].as<bool>();
+        if (master_muted && !mm) g_unmute_fade_pending = true;
+        master_muted = mm;
     }
     if (doc.containsKey("bufferMs") && doc["bufferMs"].is<int>()) {
         int b = doc["bufferMs"].as<int>();
@@ -1188,9 +1194,11 @@ inline void applyCtrlJson(const uint8_t *data, size_t len) {
         master_volume_multiplier = v;
     }
     if (!doc["muted"].isNull()) {
-        // [mute-unmute-fade-zone-only] Master mute never ramps - see
-        // applyRegistrationResponse above.
-        master_muted = doc["muted"].as<bool>();
+        // [mute-unmute-fade-master] Same edge-detect as the registration
+        // response: only the real muted -> unmuted transition arms the ramp.
+        bool mm = doc["muted"].as<bool>();
+        if (master_muted && !mm) g_unmute_fade_pending = true;
+        master_muted = mm;
     }
     if (!doc["zoneVolume"].isNull() || !doc["zoneMuted"].isNull()) {
         float newZoneVol = doc["zoneVolume"].isNull()
